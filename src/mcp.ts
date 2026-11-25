@@ -15,13 +15,16 @@ export async function handleMcp(req: Request, wa: WhatsAppSession): Promise<Resp
 
   server.registerTool("list_chats", {
     description: "List WhatsApp chats, most recently active first.",
-    inputSchema: { query: z.string().optional(), limit: z.number().int().default(20), page: z.number().int().default(0) },
-  }, async (a) => text(wa.listChats(a.query, a.limit, a.page)));
+    inputSchema: {
+      query: z.string().optional(), limit: z.number().int().default(20), page: z.number().int().default(0),
+      include_last_message: z.boolean().default(true), sort_by: z.enum(["last_active", "name"]).default("last_active"),
+    },
+  }, async (a) => text(wa.listChats(a.query, a.limit, a.page, a.include_last_message, a.sort_by)));
 
   server.registerTool("get_chat", {
     description: "Get chat metadata by JID.",
-    inputSchema: { chat_jid: z.string() },
-  }, async ({ chat_jid }) => text(wa.getChat(chat_jid) ?? "Chat not found"));
+    inputSchema: { chat_jid: z.string(), include_last_message: z.boolean().default(true) },
+  }, async (a) => text(wa.getChat(a.chat_jid, a.include_last_message) ?? "Chat not found"));
 
   server.registerTool("get_direct_chat_by_contact", {
     description: "Find the direct (1:1) chat with a phone number.",
@@ -39,8 +42,14 @@ export async function handleMcp(req: Request, wa: WhatsAppSession): Promise<Resp
       after: z.string().optional(), before: z.string().optional(),
       sender_phone_number: z.string().optional(), chat_jid: z.string().optional(),
       query: z.string().optional(), limit: z.number().int().default(20), page: z.number().int().default(0),
+      include_context: z.boolean().default(true), context_before: z.number().int().default(1), context_after: z.number().int().default(1),
     },
   }, async (a) => text(wa.listMessages(a)));
+
+  server.registerTool("request_history", {
+    description: "Ask the linked phone for older messages in a chat (up to 50 per call). Results arrive asynchronously; call list_messages afterwards.",
+    inputSchema: { chat_jid: z.string(), count: z.number().int().default(50) },
+  }, async (a) => text(await wa.requestHistory(a.chat_jid, a.count)));
 
   server.registerTool("get_last_interaction", {
     description: "Most recent message involving a contact (phone number or JID).",

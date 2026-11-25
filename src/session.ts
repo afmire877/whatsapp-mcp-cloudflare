@@ -113,9 +113,10 @@ export class WhatsAppSession extends DurableObject<Env> {
         version,
         auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
         logger,
-        browser: Browsers.macOS("Chrome"),
+        browser: Browsers.macOS("Desktop"), // "Desktop" is required for WhatsApp to send full history
         printQRInTerminal: false,
-        syncFullHistory: false,
+        syncFullHistory: true,
+        shouldSyncHistoryMessage: () => true,
         markOnlineOnConnect: false,
         generateHighQualityLinkPreview: false,
         getMessage: async (key: any) => this.getRawMessage(key.id!, key.remoteJid!),
@@ -211,18 +212,25 @@ export class WhatsAppSession extends DurableObject<Env> {
        WHERE jid NOT LIKE '%@g.us' AND (LOWER(name) LIKE LOWER(?) OR jid LIKE ?) LIMIT 50`, like, like).toArray()
       .map((r: Row) => ({ phone_number: String(r.jid).split("@")[0], name: r.name, jid: r.jid }));
   }
-  listChats(q: string | undefined, limit: number, page: number) {
+  listChats(q: string | undefined, limit: number, page: number, includeLast = true, sortBy: "last_active" | "name" = "last_active") {
     const like = `%${q ?? ""}%`;
+    const order = sortBy === "name" ? "LOWER(name) ASC" : "last_message_time DESC";
     return this.sql.exec(
-      `SELECT c.jid, COALESCE(c.name,(SELECT name FROM contacts WHERE jid=c.jid)) AS name, c.last_message_time,
-        (SELECT content FROM messages WHERE chat_jid=c.jid ORDER BY timestamp DESC LIMIT 1) AS last_message
-       FROM chats c WHERE (? = '%%' OR LOWER(COALESCE(c.name,'')) LIKE LOWER(?) OR c.jid LIKE ?)
-       ORDER BY c.last_message_time DESC LIMIT ? OFFSET ?`, like, like, like, limit, page * limit).toArray()
-      .map((r: Row) => ({ jid: r.jid, name: r.name, is_group: String(r.jid).endsWith("@g.us"), last_message_time: r.last_message_time ? new Date(r.last_message_time).toISOString() : null, last_message: r.last_message }));
+      `SELECT * FROM (SELECT c.jid, COALESCE(c.name,(SELECT name FROM contacts WHERE jid=c.jid)) AS name, c.last_message_time,
+        (SELECT content FROM messages WHERE chat_jid=c.jid ORDER BY timestamp DESC LIMIT 1) AS last_message,
+        (SELECT sender FROM messages WHERE chat_jid=c.jid ORDER BY timestamp DESC LIMIT 1) AS last_sender,
+        (SELECT is_from_me FROM messages WHERE chat_jid=c.jid ORDER BY timestamp DESC LIMIT 1) AS last_is_from_me
+       FROM chats c) WHERE (? = '%%' OR LOWER(COALESCE(name,'')) LIKE LOWER(?) OR jid LIKE ?)
+       ORDER BY ${order} LIMIT ? OFFSET ?`, like, like, like, limit, page * limit).toArray()
+      .map((r: Row) => ({
+        jid: r.jid, name: r.name, is_group: String(r.jid).endsWith("@g.us"),
+        last_message_time: r.last_message_time ? new Date(r.last_message_time).toISOString() : null,
+        ...(includeLast ? { last_message: r.last_message, last_sender: r.last_is_from_me ? "me" : r.last_sender, last_is_from_me: !!r.last_is_from_me } : {}),
+      }));
   }
-  getChat(jid: string) { return this.listChats(undefined, 1000, 0).find((c) => c.jid === jid); }
+  getChat(jid: string, includeLast = true) { return this.listChats(jid, 1000, 0, includeLast).find((c) => c.jid === jid); }
   getDirectChatByContact(phone: string) {
-    return this.listChats(undefined, 1000, 0).find((c) => !c.is_group && c.jid.startsWith(phone.replace(/\D/g, "") + "@"));
+    return this.listChats(undefined, 10000, 0).find((c) => !c.is_group && c.jid.startsWith(phone.replace(/\D/g, "") + "@"));
   }
   getContactChats(jid: string, limit: number, page: number) {
     const user = jid.split("@")[0];
@@ -230,7 +238,7 @@ export class WhatsAppSession extends DurableObject<Env> {
       `SELECT DISTINCT c.jid, c.name, c.last_message_time FROM chats c JOIN messages m ON m.chat_jid=c.jid
        WHERE m.sender=? OR c.jid LIKE ? ORDER BY c.last_message_time DESC LIMIT ? OFFSET ?`, user, `${user}@%`, limit, page * limit).toArray();
   }
-  listMessages(a: { after?: string; before?: string; sender_phone_number?: string; chat_jid?: string; query?: string; limit: number; page: number }) {
+  listMessages(a: { after?: string; before?: string; sender_phone_number?: string; chat_jid?: string; query?: string; limit: number; page: number; include_context?: boolean; context_before?: number; context_after?: number }) {
     const where: string[] = []; const p: any[] = [];
     if (a.after) { where.push("m.timestamp > ?"); p.push(Date.parse(a.after)); }
     if (a.before) { where.push("m.timestamp < ?"); p.push(Date.parse(a.before)); }
@@ -238,7 +246,13 @@ export class WhatsAppSession extends DurableObject<Env> {
     if (a.chat_jid) { where.push("m.chat_jid = ?"); p.push(a.chat_jid); }
     if (a.query) { where.push("LOWER(m.content) LIKE LOWER(?)"); p.push(`%${a.query}%`); }
     const sql = `${this.msgSelect} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY m.timestamp DESC LIMIT ? OFFSET ?`;
-    return this.sql.exec(sql, ...p, a.limit, a.page * a.limit).toArray().map((r) => this.fmtMsg(r));
+    const rows = this.sql.exec<Row>(sql, ...p, a.limit, a.page * a.limit).toArray();
+    if (!(a.include_context ?? true)) return rows.map((r) => this.fmtMsg(r));
+    const nb = a.context_before ?? 1, na = a.context_after ?? 1;
+    return rows.map((r) => {
+      const ctx = this.getMessageContext(r.id, nb, na);
+      return { ...this.fmtMsg(r), context_before: ctx?.before ?? [], context_after: ctx?.after ?? [] };
+    });
   }
   getLastInteraction(jid: string) {
     const user = jid.split("@")[0];
@@ -261,6 +275,14 @@ export class WhatsAppSession extends DurableObject<Env> {
   private requireOpen() {
     if (!this.sock || !this.open) throw new Error("WhatsApp is not connected. Open /<token>/qr to pair, or retry in a few seconds.");
     return this.sock;
+  }
+  /** Ask the phone for older messages in a chat; they arrive asynchronously via messaging-history.set. */
+  async requestHistory(chatJid: string, count: number) {
+    const sock = this.requireOpen();
+    const oldest = this.sql.exec<Row>("SELECT id,timestamp,is_from_me FROM messages WHERE chat_jid=? ORDER BY timestamp ASC LIMIT 1", chatJid).toArray()[0];
+    if (!oldest) return { success: false, error: "No local messages in this chat to anchor the request on" };
+    await sock.fetchMessageHistory(Math.min(count, 50), { remoteJid: chatJid, id: oldest.id, fromMe: !!oldest.is_from_me }, Math.floor(oldest.timestamp / 1000));
+    return { success: true, note: "Requested; older messages will appear in list_messages shortly." };
   }
   async sendText(recipient: string, message: string) {
     const sock = this.requireOpen();
