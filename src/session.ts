@@ -1,11 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import makeWASocket, {
-  DisconnectReason, Browsers, downloadMediaMessage, fetchLatestBaileysVersion,
+  Browsers, downloadMediaMessage, fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore, BufferJSON, jidNormalizedUser,
 } from "@whiskeysockets/baileys";
 import type { WASocket, WAMessage } from "@whiskeysockets/baileys";
 import QRCode from "qrcode";
-import { SCHEMA, sqliteAuthState } from "./db";
+import { MESSAGE_UPSERT, SCHEMA, sqliteAuthState } from "./db";
+import * as q from "./queries";
+import { reconnectPlan } from "./reconnect";
+import { readCapped } from "./util";
 import { handleMcp } from "./mcp";
 
 export interface Env { WA: DurableObjectNamespace<WhatsAppSession>; MCP_AUTH_TOKEN: string }
@@ -20,6 +23,7 @@ const logger: any = {
 const MAX_UPLOAD = 16 * 1024 * 1024;
 const MAX_INLINE_DOWNLOAD = 1024 * 1024;
 const ALARM_MS = 30_000;
+const PAIRING_WINDOW_MS = 3 * 60_000;
 
 type Row = Record<string, any>;
 
@@ -77,6 +81,7 @@ export class WhatsAppSession extends DurableObject<Env> {
   }
 
   private async startPairing() {
+    if (!this.loadCredsMe()) this.setMeta("pair_deadline", String(Date.now() + PAIRING_WINDOW_MS));
     this.setMeta("want", "1");
     await this.ensureConnected();
   }
@@ -95,13 +100,27 @@ export class WhatsAppSession extends DurableObject<Env> {
   }
 
   // ---------- connection lifecycle ----------
+  private pairingExpired() {
+    return !this.loadCredsMe() && Date.now() > Number(this.getMeta("pair_deadline") ?? 0);
+  }
+  private stopPairing() {
+    this.setMeta("want", "0");
+    this.qr = undefined;
+    const sock = this.sock;
+    this.sock = undefined;
+    try { sock?.end(undefined); } catch {}
+  }
+
   async alarm() {
     if (this.getMeta("want") !== "1") return;
+    if (this.pairingExpired()) return this.stopPairing();
     await this.ensureConnected();
     await this.ctx.storage.setAlarm(Date.now() + ALARM_MS);
   }
 
   async ensureConnected() {
+    // Only connect when paired or while a pairing window is open; never loop on an unpaired session.
+    if (this.getMeta("want") !== "1" && !this.loadCredsMe()) return;
     if (this.getMeta("want") === "1") await this.ctx.storage.setAlarm(Date.now() + ALARM_MS);
     if (this.sock || this.connecting) return;
     this.connecting = true;
@@ -134,12 +153,10 @@ export class WhatsAppSession extends DurableObject<Env> {
           this.open = false; this.sock = undefined;
           const code = (u.lastDisconnect?.error as any)?.output?.statusCode;
           this.lastError = `closed: ${code ?? (u.lastDisconnect?.error as any)?.message}`;
-          if (code === DisconnectReason.loggedOut) {
-            this.sql.exec("DELETE FROM auth"); this.setMeta("want", "0");
-          } else {
-            // restartRequired (515) happens right after pairing; others: retry shortly
-            setTimeout(() => this.ctx.waitUntil(this.ensureConnected()), code === DisconnectReason.restartRequired ? 0 : 3000);
-          }
+          const plan = reconnectPlan(code, !!this.loadCredsMe(), this.pairingExpired());
+          if (plan.action === "wipe") { this.sql.exec("DELETE FROM auth"); this.setMeta("want", "0"); }
+          else if (plan.action === "stop") this.stopPairing();
+          else setTimeout(() => this.ctx.waitUntil(this.ensureConnected()), plan.delayMs);
         }
       });
       sock.ev.on("messages.upsert", ({ messages }) => this.ctx.storage.transactionSync(() => messages.forEach((m) => this.storeMessage(m))));
@@ -187,7 +204,7 @@ export class WhatsAppSession extends DurableObject<Env> {
     this.upsertChat(chat, undefined, ts);
     const raw = key.fromMe || media ? JSON.stringify(m, BufferJSON.replacer) : null;
     this.sql.exec(
-      `INSERT OR REPLACE INTO messages (id,chat_jid,sender,content,timestamp,is_from_me,media_type,filename,raw) VALUES (?,?,?,?,?,?,?,?,?)`,
+      MESSAGE_UPSERT,
       key.id, chat, sender, content, ts, key.fromMe ? 1 : 0, media?.replace("Message", "") ?? null, media ? msg[media].fileName ?? null : null, raw);
   }
 
@@ -197,13 +214,7 @@ export class WhatsAppSession extends DurableObject<Env> {
   }
 
   // ---------- queries (used by MCP tools) ----------
-  private fmtMsg(r: Row) {
-    return { id: r.id, chat_jid: r.chat_jid, chat_name: r.chat_name ?? null, sender: r.is_from_me ? "me" : (r.sender_name ?? r.sender),
-      sender_phone: r.is_from_me ? null : r.sender, timestamp: new Date(r.timestamp).toISOString(), content: r.content, is_from_me: !!r.is_from_me, media_type: r.media_type ?? null, filename: r.filename ?? null };
-  }
-  private readonly msgSelect = `SELECT m.id,m.chat_jid,m.sender,m.content,m.timestamp,m.is_from_me,m.media_type,m.filename,
-    c.name AS chat_name, (SELECT name FROM contacts WHERE jid LIKE m.sender||'@%' LIMIT 1) AS sender_name
-    FROM messages m LEFT JOIN chats c ON c.jid=m.chat_jid`;
+  private exec: q.Exec = (sql, ...p) => this.sql.exec(sql, ...p).toArray();
 
   searchContacts(q: string) {
     const like = `%${q}%`;
@@ -238,35 +249,9 @@ export class WhatsAppSession extends DurableObject<Env> {
       `SELECT DISTINCT c.jid, c.name, c.last_message_time FROM chats c JOIN messages m ON m.chat_jid=c.jid
        WHERE m.sender=? OR c.jid LIKE ? ORDER BY c.last_message_time DESC LIMIT ? OFFSET ?`, user, `${user}@%`, limit, page * limit).toArray();
   }
-  listMessages(a: { after?: string; before?: string; sender_phone_number?: string; chat_jid?: string; query?: string; limit: number; page: number; include_context?: boolean; context_before?: number; context_after?: number }) {
-    const where: string[] = []; const p: any[] = [];
-    if (a.after) { where.push("m.timestamp > ?"); p.push(Date.parse(a.after)); }
-    if (a.before) { where.push("m.timestamp < ?"); p.push(Date.parse(a.before)); }
-    if (a.sender_phone_number) { where.push("m.sender = ?"); p.push(a.sender_phone_number.replace(/\D/g, "")); }
-    if (a.chat_jid) { where.push("m.chat_jid = ?"); p.push(a.chat_jid); }
-    if (a.query) { where.push("LOWER(m.content) LIKE LOWER(?)"); p.push(`%${a.query}%`); }
-    const sql = `${this.msgSelect} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY m.timestamp DESC LIMIT ? OFFSET ?`;
-    const rows = this.sql.exec<Row>(sql, ...p, a.limit, a.page * a.limit).toArray();
-    if (!(a.include_context ?? true)) return rows.map((r) => this.fmtMsg(r));
-    const nb = a.context_before ?? 1, na = a.context_after ?? 1;
-    return rows.map((r) => {
-      const ctx = this.getMessageContext(r.id, nb, na);
-      return { ...this.fmtMsg(r), context_before: ctx?.before ?? [], context_after: ctx?.after ?? [] };
-    });
-  }
-  getLastInteraction(jid: string) {
-    const user = jid.split("@")[0];
-    const r = this.sql.exec(`${this.msgSelect} WHERE m.sender=? OR m.chat_jid LIKE ? ORDER BY m.timestamp DESC LIMIT 1`, user, `${user}@%`).toArray()[0];
-    return r && this.fmtMsg(r);
-  }
-  getMessageContext(id: string, before: number, after: number) {
-    const t = this.sql.exec<Row>("SELECT chat_jid,timestamp FROM messages WHERE id=?", id).toArray()[0];
-    if (!t) return undefined;
-    const b = this.sql.exec(`${this.msgSelect} WHERE m.chat_jid=? AND m.timestamp<? ORDER BY m.timestamp DESC LIMIT ?`, t.chat_jid, t.timestamp, before).toArray().reverse();
-    const m = this.sql.exec(`${this.msgSelect} WHERE m.id=? AND m.chat_jid=?`, id, t.chat_jid).toArray();
-    const a = this.sql.exec(`${this.msgSelect} WHERE m.chat_jid=? AND m.timestamp>? ORDER BY m.timestamp ASC LIMIT ?`, t.chat_jid, t.timestamp, after).toArray();
-    return { before: b.map((r) => this.fmtMsg(r)), message: m.map((r) => this.fmtMsg(r))[0], after: a.map((r) => this.fmtMsg(r)) };
-  }
+  listMessages(a: q.ListMessagesArgs) { return q.listMessages(this.exec, a); }
+  getLastInteraction(jid: string) { return q.getLastInteraction(this.exec, jid); }
+  getMessageContext(id: string, before: number, after: number) { return q.getMessageContext(this.exec, id, before, after); }
 
   // ---------- actions ----------
   private toJid(recipient: string) {
@@ -293,13 +278,11 @@ export class WhatsAppSession extends DurableObject<Env> {
     const sock = this.requireOpen();
     const res = await fetch(url);
     if (!res.ok) return { success: false, error: `fetch failed: ${res.status}` };
-    const len = Number(res.headers.get("content-length") ?? 0);
-    if (len > MAX_UPLOAD) return { success: false, error: "file too large (16MB max)" };
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.byteLength > MAX_UPLOAD) return { success: false, error: "file too large (16MB max)" };
+    const buf = await readCapped(res, MAX_UPLOAD);
+    if (!buf) return { success: false, error: "file too large (16MB max)" };
     const mimetype = (res.headers.get("content-type") ?? "application/octet-stream").split(";")[0];
     const name = filename ?? decodeURIComponent(new URL(url).pathname.split("/").pop() || "file");
-    const data = Buffer.from(buf);
+    const data = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
     const content: any = voice ? { audio: data, ptt: true, mimetype: "audio/ogg; codecs=opus" }
       : mimetype.startsWith("image/") ? { image: data, caption, mimetype }
       : mimetype.startsWith("video/") ? { video: data, caption, mimetype }

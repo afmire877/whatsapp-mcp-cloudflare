@@ -15,6 +15,11 @@ CREATE INDEX IF NOT EXISTS idx_msg_chat_ts ON messages (chat_jid, timestamp);
 CREATE INDEX IF NOT EXISTS idx_msg_ts ON messages (timestamp);
 `;
 
+/** Upsert that keeps the row (and its rowid, which orders same-second messages) when a message is seen again. */
+export const MESSAGE_UPSERT = `INSERT INTO messages (id,chat_jid,sender,content,timestamp,is_from_me,media_type,filename,raw) VALUES (?,?,?,?,?,?,?,?,?)
+  ON CONFLICT(id,chat_jid) DO UPDATE SET sender=excluded.sender, content=excluded.content, timestamp=excluded.timestamp,
+  is_from_me=excluded.is_from_me, media_type=excluded.media_type, filename=excluded.filename, raw=COALESCE(excluded.raw, messages.raw)`;
+
 /** Baileys auth state persisted in Durable Object SQLite. */
 export function sqliteAuthState(storage: DurableObjectStorage): { state: AuthenticationState; saveCreds: () => Promise<void> } {
   const sql = storage.sql;

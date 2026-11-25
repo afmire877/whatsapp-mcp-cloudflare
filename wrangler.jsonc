@@ -7,5 +7,5 @@
   "durable_objects": { "bindings": [{ "name": "WA", "class_name": "WhatsAppSession" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WhatsAppSession"] }],
   "triggers": { "crons": ["*/5 * * * *"] },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
 }
