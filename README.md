@@ -38,12 +38,15 @@ If you only have the phone, use a pairing code instead:
 ## How it stays connected
 
 A DO alarm fires every 30 s and a cron trigger every 5 min to wake the Durable Object and reconnect if it was evicted or redeployed.
+While unpaired, the Worker only retries for 3 minutes after you open `/qr`, then stops; reopen `/qr` to try again.
 If WhatsApp logs the device out, auth is wiped and you re-pair via `/qr`.
+
+The `/<token>/mcp` URL form puts the token in the URL, so invocation logs are disabled in `wrangler.jsonc`; prefer the `Authorization` header when your client supports it.
 
 ## Caveats
 
 - Not yet validated end-to-end with a real paired account. Verified locally under `wrangler dev`: bundling, auth (401 without token), MCP initialize/tools list/tool call, WebSocket connection to WhatsApp, pairing QR rendering.
-- Full history sync is on (pairs as a "Desktop" device), so WhatsApp pushes your history right after pairing. DO memory is 128 MB, so a very large account could hit the limit on that first sync; if so, re-pair after setting `syncFullHistory: false` in `src/session.ts`. Use `request_history` to pull older messages for a single chat later.
+- History: by default the Worker pairs as a normal web client, so WhatsApp pushes only recent history after pairing (what the phone chooses to sync); use `request_history` to pull older messages for one chat. Set `WA_FULL_HISTORY=true` (a Worker var) *before pairing* to pair as a "Desktop" client, which WhatsApp sends full history to. In testing from a sandbox, that identity was closed by WhatsApp (code 428) before a QR appeared, so it's opt-in and unverified. DO memory is 128 MB, so a very large account could also hit that limit on a full sync.
 - `send_file` takes a public URL (≤16 MB); `download_media` returns images inline, other files as base64 ≤1 MB.
 - Voice notes must already be ogg/opus (no ffmpeg in Workers).
 

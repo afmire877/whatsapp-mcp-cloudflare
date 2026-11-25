@@ -11,7 +11,7 @@ import { reconnectPlan } from "./reconnect";
 import { readCapped } from "./util";
 import { handleMcp } from "./mcp";
 
-export interface Env { WA: DurableObjectNamespace<WhatsAppSession>; MCP_AUTH_TOKEN: string }
+export interface Env { WA: DurableObjectNamespace<WhatsAppSession>; MCP_AUTH_TOKEN: string; WA_FULL_HISTORY?: string }
 
 const noop = () => {};
 const logger: any = {
@@ -132,7 +132,8 @@ export class WhatsAppSession extends DurableObject<Env> {
         version,
         auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
         logger,
-        browser: Browsers.macOS("Desktop"), // "Desktop" is required for WhatsApp to send full history
+        // Opt-in: WhatsApp only sends *full* history to a "Desktop" client, but that identity was rejected (428) during pairing in testing.
+        browser: this.env.WA_FULL_HISTORY === "true" ? Browsers.macOS("Desktop") : Browsers.macOS("Chrome"),
         printQRInTerminal: false,
         syncFullHistory: true,
         shouldSyncHistoryMessage: () => true,
@@ -152,7 +153,7 @@ export class WhatsAppSession extends DurableObject<Env> {
         if (u.connection === "close") {
           this.open = false; this.sock = undefined;
           const code = (u.lastDisconnect?.error as any)?.output?.statusCode;
-          this.lastError = `closed: ${code ?? (u.lastDisconnect?.error as any)?.message}`;
+          this.lastError = `closed: ${code ?? ""} ${(u.lastDisconnect?.error as any)?.message ?? ""}`.trim();
           const plan = reconnectPlan(code, !!this.loadCredsMe(), this.pairingExpired());
           if (plan.action === "wipe") { this.sql.exec("DELETE FROM auth"); this.setMeta("want", "0"); }
           else if (plan.action === "stop") this.stopPairing();
