@@ -217,39 +217,13 @@ export class WhatsAppSession extends DurableObject<Env> {
   // ---------- queries (used by MCP tools) ----------
   private exec: q.Exec = (sql, ...p) => this.sql.exec(sql, ...p).toArray();
 
-  searchContacts(q: string) {
-    const like = `%${q}%`;
-    return this.sql.exec(
-      `SELECT jid, name FROM (SELECT jid,name FROM contacts UNION SELECT jid,name FROM chats WHERE name IS NOT NULL)
-       WHERE jid NOT LIKE '%@g.us' AND (LOWER(name) LIKE LOWER(?) OR jid LIKE ?) LIMIT 50`, like, like).toArray()
-      .map((r: Row) => ({ phone_number: String(r.jid).split("@")[0], name: r.name, jid: r.jid }));
+  searchContacts(query: string) { return q.searchContacts(this.exec, query); }
+  listChats(query: string | undefined, limit: number, page: number, includeLast = true, sortBy: "last_active" | "name" = "last_active") {
+    return q.listChats(this.exec, { query, limit, page, includeLast, sortBy });
   }
-  listChats(q: string | undefined, limit: number, page: number, includeLast = true, sortBy: "last_active" | "name" = "last_active") {
-    const like = `%${q ?? ""}%`;
-    const order = sortBy === "name" ? "LOWER(name) ASC" : "last_message_time DESC";
-    return this.sql.exec(
-      `SELECT * FROM (SELECT c.jid, COALESCE(c.name,(SELECT name FROM contacts WHERE jid=c.jid)) AS name, c.last_message_time,
-        (SELECT content FROM messages WHERE chat_jid=c.jid ORDER BY timestamp DESC LIMIT 1) AS last_message,
-        (SELECT sender FROM messages WHERE chat_jid=c.jid ORDER BY timestamp DESC LIMIT 1) AS last_sender,
-        (SELECT is_from_me FROM messages WHERE chat_jid=c.jid ORDER BY timestamp DESC LIMIT 1) AS last_is_from_me
-       FROM chats c) WHERE (? = '%%' OR LOWER(COALESCE(name,'')) LIKE LOWER(?) OR jid LIKE ?)
-       ORDER BY ${order} LIMIT ? OFFSET ?`, like, like, like, limit, page * limit).toArray()
-      .map((r: Row) => ({
-        jid: r.jid, name: r.name, is_group: String(r.jid).endsWith("@g.us"),
-        last_message_time: r.last_message_time ? new Date(r.last_message_time).toISOString() : null,
-        ...(includeLast ? { last_message: r.last_message, last_sender: r.last_is_from_me ? "me" : r.last_sender, last_is_from_me: !!r.last_is_from_me } : {}),
-      }));
-  }
-  getChat(jid: string, includeLast = true) { return this.listChats(jid, 1000, 0, includeLast).find((c) => c.jid === jid); }
-  getDirectChatByContact(phone: string) {
-    return this.listChats(undefined, 10000, 0).find((c) => !c.is_group && c.jid.startsWith(phone.replace(/\D/g, "") + "@"));
-  }
-  getContactChats(jid: string, limit: number, page: number) {
-    const user = jid.split("@")[0];
-    return this.sql.exec(
-      `SELECT DISTINCT c.jid, c.name, c.last_message_time FROM chats c JOIN messages m ON m.chat_jid=c.jid
-       WHERE m.sender=? OR c.jid LIKE ? ORDER BY c.last_message_time DESC LIMIT ? OFFSET ?`, user, `${user}@%`, limit, page * limit).toArray();
-  }
+  getChat(jid: string, includeLast = true) { return q.listChats(this.exec, { jid, limit: 1, page: 0, includeLast })[0]; }
+  getDirectChatByContact(phone: string) { return q.listChats(this.exec, { phone: phone.replace(/\D/g, ""), limit: 1, page: 0 })[0]; }
+  getContactChats(jid: string, limit: number, page: number) { return q.getContactChats(this.exec, jid, limit, page); }
   listMessages(a: q.ListMessagesArgs) { return q.listMessages(this.exec, a); }
   getLastInteraction(jid: string) { return q.getLastInteraction(this.exec, jid); }
   getMessageContext(id: string, before: number, after: number) { return q.getMessageContext(this.exec, id, before, after); }

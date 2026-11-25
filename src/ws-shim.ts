@@ -23,6 +23,8 @@ export default class WebSocketShim extends EventEmitter {
         if (!ws) throw new Error(`WebSocket upgrade failed (${res.status})`);
         ws.binaryType = "arraybuffer";
         ws.accept();
+        // close() was called while the upgrade was still in flight: don't leave a live socket nobody owns
+        if (this.readyState >= 2) { try { ws.close(1000); } catch {} return; }
         this.ws = ws;
         ws.addEventListener("message", (e: MessageEvent) => {
           const d = e.data;
@@ -38,16 +40,16 @@ export default class WebSocketShim extends EventEmitter {
         this.emit("open");
       })
       .catch((err) => {
+        if (this.readyState === 3) return; // already closed by the caller
         this.readyState = 3;
         this.emit("error", err);
         this.emit("close", 1006, Buffer.from(String(err)));
       });
   }
 
-  setMaxListeners(n: number) { return super.setMaxListeners(n); }
   send(data: any, cb?: (err?: Error) => void) {
     try {
-      this.ws!.send(data instanceof Uint8Array ? data : data);
+      this.ws!.send(data);
       cb?.();
     } catch (e) { cb?.(e as Error); }
   }
