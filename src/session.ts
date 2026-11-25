@@ -94,8 +94,8 @@ export class WhatsAppSession extends DurableObject<Env> {
     else if (this.qr) body = `<h2>Scan with WhatsApp → Linked devices</h2>${await QRCode.toString(this.qr, { type: "svg", margin: 2 })}`;
     else body = "<h2>Starting… refreshing</h2>";
     return new Response(
-      `<!doctype html><meta name=viewport content="width=device-width"><meta http-equiv=refresh content=10><style>body{font-family:system-ui;text-align:center;padding:2rem}svg{width:min(80vw,380px);height:auto}</style>${body}`,
-      { headers: { "content-type": "text/html" } },
+      `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><meta http-equiv=refresh content=10><style>body{font-family:system-ui;text-align:center;padding:2rem}svg{width:min(80vw,380px);height:auto}</style>${body}`,
+      { headers: { "content-type": "text/html; charset=utf-8" } },
     );
   }
 
