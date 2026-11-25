@@ -1,0 +1,11 @@
+{
+  "name": "whatsapp-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "alias": { "ws": "./src/ws-shim.ts" },
+  "durable_objects": { "bindings": [{ "name": "WA", "class_name": "WhatsAppSession" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WhatsAppSession"] }],
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "observability": { "enabled": true }
+}
