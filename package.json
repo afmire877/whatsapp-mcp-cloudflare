@@ -1,6 +1,24 @@
 {
   "name": "whatsapp-mcp-worker",
+  "version": "0.1.0",
+  "description": "WhatsApp MCP server on Cloudflare Workers (Baileys + Durable Objects)",
+  "license": "MIT",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/afmire877/whatsapp-mcp-worker.git"
+  },
+  "keywords": [
+    "mcp",
+    "whatsapp",
+    "cloudflare-workers",
+    "durable-objects",
+    "baileys",
+    "model-context-protocol"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
