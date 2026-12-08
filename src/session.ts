@@ -1,3 +1,4 @@
+import "./buffer-fix";
 import { DurableObject } from "cloudflare:workers";
 import makeWASocket, {
   Browsers, downloadMediaMessage, fetchLatestBaileysVersion,
