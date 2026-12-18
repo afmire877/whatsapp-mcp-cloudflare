@@ -1,7 +1,9 @@
-# whatsapp-mcp-worker
+# whatsapp-mcp-cloudflare
 
-[![CI](https://github.com/afmire877/whatsapp-mcp-worker/actions/workflows/ci.yml/badge.svg)](https://github.com/afmire877/whatsapp-mcp-worker/actions/workflows/ci.yml)
+[![CI](https://github.com/afmire877/whatsapp-mcp-cloudflare/actions/workflows/ci.yml/badge.svg)](https://github.com/afmire877/whatsapp-mcp-cloudflare/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+A WhatsApp MCP server on Cloudflare Workers.
 
 Give your AI assistant access to your WhatsApp — search and read messages, send text and files — from a single
 **Cloudflare Worker**. No server, no containers, no local bridge. Connect it to Claude (or any MCP client) over HTTP.
@@ -39,13 +41,14 @@ MCP client ──HTTPS──▶ Worker (auth) ──▶ Durable Object ──Web
 | `send_file` | Send an image/video/document/audio from a public URL (≤16 MB); `voice_note` needs ogg/opus |
 | `download_media` | Fetch media from a message (images inline, other files as base64 ≤1 MB) |
 
-## Deploy
+## Quickstart
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/afmire877/whatsapp-mcp-worker)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/afmire877/whatsapp-mcp-cloudflare)
 
 Or from a clone (needs the Workers **Paid** plan for Durable Objects):
 
 ```bash
+git clone https://github.com/afmire877/whatsapp-mcp-cloudflare.git && cd whatsapp-mcp-cloudflare
 npm install
 openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put MCP_AUTH_TOKEN   # save the printed value
 npx wrangler deploy
@@ -79,7 +82,14 @@ For clients that can't send headers (e.g. claude.ai custom connectors) use `http
 | `MCP_AUTH_TOKEN` | secret (required) | Shared secret for every route |
 | `WA_FULL_HISTORY` | var (optional) | `"true"` pairs as a "Desktop" client so WhatsApp sends full history. Set **before** pairing. Unverified: it was rejected (428) in testing. |
 
-Local dev: `cp .dev.vars.example .dev.vars && npm run dev`. Tests: `npm test` (Node 22).
+Local dev: copy the example and replace the placeholder with your own value (never commit `.dev.vars`):
+
+```bash
+cp .dev.vars.example .dev.vars   # MCP_AUTH_TOKEN=<output of openssl rand -hex 32>
+npm run dev
+```
+
+Tests: `npm test` (Node 22). See [SECURITY.md](SECURITY.md) for the threat model and how to report vulnerabilities.
 
 ## Known limitations
 

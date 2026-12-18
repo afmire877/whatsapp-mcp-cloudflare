@@ -1,12 +1,12 @@
 {
-  "name": "whatsapp-mcp-worker",
+  "name": "whatsapp-mcp-cloudflare",
   "version": "0.1.0",
   "description": "WhatsApp MCP server on Cloudflare Workers (Baileys + Durable Objects)",
   "license": "MIT",
   "private": true,
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/afmire877/whatsapp-mcp-worker.git"
+    "url": "git+https://github.com/afmire877/whatsapp-mcp-cloudflare.git"
   },
   "keywords": [
     "mcp",
