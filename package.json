@@ -17,7 +17,7 @@
     "model-context-protocol"
   ],
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.19.0"
   },
   "type": "module",
   "scripts": {
